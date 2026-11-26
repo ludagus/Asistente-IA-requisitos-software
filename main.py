@@ -2,7 +2,6 @@
 import sys
 import os
 import re
-from datetime import datetime
 
 from kivy.factory import Factory
 from kivymd.uix.tab import MDTabsBase
@@ -18,24 +17,32 @@ from kivymd.uix.button import MDFlatButton
 from fpdf import FPDF
 from kivy.core.window import Window
 
-Window.size = (950, 650)
+Window.size = (1920, 1080)
 
 from kivy.utils import escape_markup
 
-from motor_nlp import analizar_requisito, analizar_conjunto, precargar_modelo
+from motor_nlp import (analizar_requisito, analizar_conjunto, extraer_metadatos,
+                       filtrar_por_id, precargar_modelo)
 from db import BaseDatos, para_pdf
 
 
-# El motor de análisis (spaCy + reglas heurísticas) vive en motor_nlp.py
-
-
-# APLICACIÓN PRINCIPAL KIVYMD
 class AsistenteApp(MDApp):
+
+
+    def resource_path(relative_path):
+        """ Obtiene la ruta absoluta al recurso, compatible con desarrollo y con PyInstaller """
+        try:
+            # PyInstaller crea una carpeta temporal y almacena la ruta en _MEIPASS
+            base_path = sys._MEIPASS
+        except Exception:
+            base_path = os.path.abspath(".")
+
+        return os.path.join(base_path, relative_path)
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.db = None                # BaseDatos (se abre en build)
-        self.proyecto_actual = None   # {'id', 'nombre', 'codigo'}
+        self.db = None                
+        self.proyecto_actual = None   
         self.dialogo = None
 
     def build(self):
@@ -52,9 +59,7 @@ class AsistenteApp(MDApp):
         with open(ruta_kv, "r", encoding="utf-8") as f:
             return Builder.load_string(f.read())
 
-    # ------------------------------------------------------------------
-    # PROYECTO
-    # ------------------------------------------------------------------
+
     def abrir_proyecto(self):
         codigo = self.root.ids.codigo_input.text.strip().upper()
         nombre = self.root.ids.proyecto_input.text.strip()
@@ -84,6 +89,74 @@ class AsistenteApp(MDApp):
         self.proyecto_actual = {"id": pid, "nombre": nombre_guardado, "codigo": codigo}
         self.root.ids.resultado.text = ""
         self.refrescar_proyecto("Proyecto creado." if creado else "Proyecto abierto.")
+        self.refrescar_conjunto()
+
+    def pedir_descartar(self):
+        """Pide confirmación y descarta (baja lógica) el requisito indicado."""
+        if not self.proyecto_actual:
+            self.mostrar_mensaje("Atención", "Abrí un proyecto antes de descartar un requisito.")
+            return
+        valor = self.root.ids.descartar_input.text.strip()
+        resto, ident = extraer_metadatos(valor)
+        if not ident or resto:
+            self.mostrar_mensaje("Identificador no válido",
+                                 "Escribí solo el identificador del requisito, por ejemplo RF-05.")
+            return
+        req = self.db.buscar_requisito(self.proyecto_actual["id"], ident)
+        if req is None:
+            self.mostrar_mensaje("No encontrado",
+                                 f"El proyecto no tiene un requisito activo con el identificador {ident}.")
+            return
+        self.dialogo_descartar = MDDialog(
+            title="Descartar requisito",
+            text=(f"¿Descartar [b]{ident}[/b]?\n\n«{escape_markup(req['texto'])}»\n\n"
+                  "Dejará de aparecer en el proyecto y en el análisis de consistencia. "
+                  "Su identificador no se vuelve a usar."),
+            buttons=[
+                MDFlatButton(text="CANCELAR",
+                             on_release=lambda x: self.dialogo_descartar.dismiss()),
+                MDFlatButton(text="DESCARTAR", theme_text_color="Custom",
+                             text_color=(0.83, 0.18, 0.18, 1),
+                             on_release=lambda x: self._confirmar_descarte(ident)),
+            ],
+        )
+        self.dialogo_descartar.open()
+
+    def _confirmar_descarte(self, ident):
+        self.dialogo_descartar.dismiss()
+        if self.db.descartar_requisito(self.proyecto_actual["id"], ident):
+            self.root.ids.descartar_input.text = ""
+            self.root.ids.resultado.text = ""
+            self.refrescar_proyecto(f"{ident} descartado.")
+            self.refrescar_conjunto()
+
+    def refrescar_conjunto(self, conjunto=None):
+        """Actualiza la pestaña Conjunto con la consistencia de TODOS los requisitos activos."""
+        destino = self.root.ids.resultado_conjunto
+        if not self.proyecto_actual:
+            destino.text = "[i][color=757575]Abrí un proyecto en la pestaña 'Proyecto'.[/color][/i]"
+            return
+        reqs = self.db.requisitos(self.proyecto_actual["id"])
+        n = len(reqs)
+        if n < 2:
+            destino.text = (f"[i][color=757575]Se necesitan al menos 2 requisitos activos para analizar "
+                            f"la consistencia (el proyecto tiene {n}).[/color][/i]")
+            return
+        if conjunto is None:
+            try:
+                conjunto = analizar_conjunto(reqs)
+            except RuntimeError as e:
+                destino.text = f"[color=D32F2F]{e}[/color]"
+                return
+        nombre = escape_markup(self.proyecto_actual["nombre"])
+        txt = (f"[b][color=4B5563]{nombre}: {n} requisitos activos, "
+               f"{len(conjunto)} observación(es)[/color][/b]\n\n")
+        if conjunto:
+            txt += self._formatear_obs(conjunto)
+        else:
+            txt += ("[color=388E3C]No se detectaron repeticiones ni inconsistencias entre los "
+                    "requisitos con las reglas actuales.[/color]")
+        destino.text = txt
 
     def refrescar_proyecto(self, aviso=""):
         p = self.proyecto_actual
@@ -96,19 +169,24 @@ class AsistenteApp(MDApp):
         if not reqs:
             txt += "[i]Todavía no hay requisitos. Analizá el primero en la pestaña 'Análisis'.[/i]"
         else:
-            txt += f"[b]Requisitos del proyecto ({len(reqs)}):[/b]\n\n"
-            for r in reqs:
-                estado = ("sin observaciones" if r["n_observaciones"] == 0
-                          else f"{r['n_observaciones']} observaciones")
-                extracto = r["texto"] if len(r["texto"]) <= 70 else r["texto"][:67] + "..."
-                txt += (f"• [b]{escape_markup(r['id'])}[/b] | "
-                        f"intento {r['intento']} | {estado}\n"
-                        f"   [color=757575]{escape_markup(extracto)}[/color]\n")
+            total_intentos = sum(r["intento"] for r in reqs)
+            txt += (f"[b]Requisitos activos:[/b] {len(reqs)}    "
+                    f"[b]Intentos registrados:[/b] {total_intentos}\n\n"
+                    "[i][color=757575]Consultá la consistencia entre requisitos en la pestaña 'Conjunto' "
+                    "y la lista completa en 'Descartar'.[/color][/i]")
         self.root.ids.estado_proyecto.text = txt
 
-    # ------------------------------------------------------------------
-    # ANÁLISIS
-    # ------------------------------------------------------------------
+        # lista de referencia en la pestaña Descartar
+        if reqs:
+            self.root.ids.lista_descartar.text = "\n\n".join(
+                f"• [b]{escape_markup(r['id'])}[/b]: {escape_markup(r['texto'])}"
+                for r in reqs)
+        else:
+            self.root.ids.lista_descartar.text = "[i]El proyecto no tiene requisitos activos.[/i]"
+
+
+    # ANÁLISIS # ------------------------------------------------------------------
+    
     def _formatear_obs(self, observaciones):
         pantalla, cat_actual = "", ""
         for obs in observaciones:
@@ -141,18 +219,51 @@ class AsistenteApp(MDApp):
 
         pid = self.proyecto_actual["id"]
         ident, estado, existente = self.db.resolver_identificador(pid, r["id"], r["texto"])
+        if estado == "conflicto":
+            # Mismo identificador pero texto muy distinto: que decida el estudiante
+            self._preguntar_conflicto(r, ident, existente)
+            return
+        self._mostrar_resultado(r, ident, estado, existente)
+
+    def _preguntar_conflicto(self, r, ident, existente):
+        siguiente = self.db.siguiente_id(self.proyecto_actual["id"])
+        self.root.ids.resultado.text = (
+            f"[i][color=757575]Elegí qué hacer con el identificador {ident}...[/color][/i]")
+        self.dialogo_conflicto = MDDialog(
+            title=f"{ident} ya está en uso",
+            text=(f"[b]{ident}[/b] ya corresponde a:\n«{escape_markup(existente['texto'])}»\n\n"
+                  f"El texto que ingresaste es bastante distinto:\n«{escape_markup(r['texto'])}»\n\n"
+                  f"¿Es una reformulación de {ident} o un requisito diferente?"),
+            buttons=[
+                MDFlatButton(text="CANCELAR",
+                             on_release=lambda x: self.dialogo_conflicto.dismiss()),
+                MDFlatButton(text=f"ES OTRO ({siguiente})",
+                             on_release=lambda x: self._resolver_conflicto(r, siguiente, "nuevo")),
+                MDFlatButton(text=f"VERSIÓN DE {ident}", theme_text_color="Custom",
+                             text_color=(0.12, 0.47, 0.75, 1),
+                             on_release=lambda x: self._resolver_conflicto(r, ident, "version")),
+            ],
+        )
+        self.dialogo_conflicto.open()
+
+    def _resolver_conflicto(self, r, ident, estado):
+        self.dialogo_conflicto.dismiss()
+        if estado == "nuevo":      # se muestra el identificador nuevo en el campo de texto
+            self.root.ids.texto_input.text = f"{ident}: {r['texto']}"
+        self._mostrar_resultado(r, ident, estado, None)
+
+    def _mostrar_resultado(self, r, ident, estado, existente):
+        pid = self.proyecto_actual["id"]
         observaciones = r["observaciones"]
         pantalla = ""
         guardado = None
 
-        if estado == "conflicto":
+        if estado == "descartado":
             siguiente = self.db.siguiente_id(pid)
             pantalla += (
-                f"[b][color=D32F2F]IDENTIFICADOR REPETIDO:[/color][/b] [b]{ident}[/b] ya corresponde a otro "
-                f"requisito del proyecto: «{escape_markup(existente['texto'])}»\n"
-                f"Si es otro requisito, usá un identificador libre, por ejemplo [b]{siguiente}[/b]. "
-                "Si querés reformular el anterior, conservá su idea. "
-                "[b]Este intento no se guardó.[/b]\n\n")
+                f"[b][color=D32F2F]IDENTIFICADOR DESCARTADO:[/color][/b] [b]{ident}[/b] pertenece a un "
+                f"requisito que fue descartado y su identificador no se reutiliza. "
+                f"Usá uno libre, por ejemplo [b]{siguiente}[/b]. [b]Este intento no se guardó.[/b]\n\n")
         else:
             guardado = self.db.guardar_version(pid, ident, r["texto"], observaciones)
             pantalla += (f"[color=757575]Identificador: {ident}  |  "
@@ -174,24 +285,34 @@ class AsistenteApp(MDApp):
                          "(Estructura, Características de Calidad y Criterios Lingüísticos de la "
                          "ISO/IEC/IEEE 29148).[/size]\n\n")
 
-        # Consistencia entre todos los requisitos del proyecto
+        # Consistencia: acá solo lo que involucra a este requisito; el análisis
+        # completo del proyecto está en la pestaña "Conjunto".
+        conjunto_total = None
         if guardado:
             reqs = self.db.requisitos(pid)
             n = len(reqs)
             if n >= 2:
-                conjunto = analizar_conjunto(reqs)
+                conjunto_total = analizar_conjunto(reqs)
+                propias = filtrar_por_id(conjunto_total, ident)
                 if guardado["nueva"]:
-                    self.db.guardar_observaciones(guardado["version_id"], "conjunto", conjunto)
-                pantalla += f"[b][color=4B5563]ANÁLISIS DEL CONJUNTO ({n} requisitos en el proyecto):[/color][/b]\n\n"
-                if conjunto:
-                    pantalla += self._formatear_obs(conjunto)
+                    self.db.guardar_observaciones(guardado["version_id"], "conjunto", propias)
+                pantalla += (f"[b][color=4B5563]CONSISTENCIA DE {ident} CON LOS DEMÁS REQUISITOS "
+                             f"({n} en el proyecto):[/color][/b]\n\n")
+                if propias:
+                    pantalla += self._formatear_obs(propias)
                 else:
-                    pantalla += (f"[color=388E3C]No se detectaron repeticiones ni inconsistencias entre los "
-                                 f"{n} requisitos con las reglas actuales.[/color]\n")
+                    pantalla += (f"[color=388E3C]No se detectaron repeticiones ni inconsistencias que "
+                                 f"involucren a {ident} con las reglas actuales.[/color]\n\n")
+                otras = len(conjunto_total) - len(propias)
+                if otras:
+                    pantalla += (f"[i][color=757575]Hay {otras} observación(es) de consistencia que "
+                                 "involucran a otros requisitos. Revisalas en la pestaña 'Conjunto'."
+                                 "[/color][/i]\n")
             else:
                 pantalla += ("[i][color=757575]Cargá más requisitos en este proyecto para verificar "
                              "la consistencia entre ellos.[/color][/i]\n")
             self.refrescar_proyecto()
+            self.refrescar_conjunto(conjunto_total)
 
         self.root.ids.resultado.text = pantalla
 
@@ -199,7 +320,6 @@ class AsistenteApp(MDApp):
         """Cambia de pestaña utilizando los IDs directos de la interfaz y cierra el menú lateral."""
         tabs_widget = self.root.ids.tabs
         
-        # 
         if nombre_pestaña == "analisis":
             titulo = "Análisis"
         elif nombre_pestaña == "criterios":
@@ -208,10 +328,14 @@ class AsistenteApp(MDApp):
             titulo = "Ayuda"
         elif nombre_pestaña == "proyecto":
             titulo = "Proyecto"
+        elif nombre_pestaña == "conjunto":
+            titulo = "Conjunto"
+        elif nombre_pestaña == "descartar":
+            titulo = "Descartar"
         else:
             return
         
-        
+
         for item in tabs_widget.get_tab_list():
             if item.text == titulo:
                 tabs_widget.switch_tab(item)
@@ -288,8 +412,7 @@ class AsistenteApp(MDApp):
                  new_x="LMARGIN", new_y="NEXT", align="C")
         pdf.ln(4)
         parrafo(f"Estudiante: {p['codigo']}    Proyecto: {p['nombre']}", "B", 11)
-        parrafo(f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}    "
-                f"Norma de referencia: ISO/IEC/IEEE 29148")
+        parrafo(f"Norma de referencia: ISO/IEC/IEEE 29148")
 
         for r in detalle:
             pdf.ln(3)
@@ -321,7 +444,7 @@ class AsistenteApp(MDApp):
             parrafo("No se detectaron repeticiones ni inconsistencias con las reglas actuales.")
 
         nombre_seguro = re.sub(r"\W+", "_", p["nombre"])
-        nombre_pdf = f"reporte_{p['codigo']}_{nombre_seguro}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        nombre_pdf = f"reporte_{p['codigo']}_{nombre_seguro}.pdf"
         try:
             pdf.output(nombre_pdf)
             self.mostrar_mensaje("Éxito", f"Reporte guardado con éxito:\n{os.path.abspath(nombre_pdf)}")
@@ -330,9 +453,8 @@ class AsistenteApp(MDApp):
 
     def exportar_csv(self):
         """CSV con todos los datos de la base (para la investigación)."""
-        prefijo = f"datos_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         try:
-            ruta_v, ruta_o = self.db.exportar_csv(os.getcwd(), prefijo)
+            ruta_v, ruta_o = self.db.exportar_csv(os.getcwd())
             self.mostrar_mensaje(
                 "Datos exportados",
                 f"Se generaron:\n{ruta_v}\n{ruta_o}\n\nBase de datos:\n{self.db.ruta}")

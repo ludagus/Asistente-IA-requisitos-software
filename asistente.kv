@@ -1,3 +1,4 @@
+# 1. DEFINIMOS EL COMPONENTE TAB QUE FALTA EN KIVYMD
 <Tab@MDFloatLayout+MDTabsBase>:
 
 MDScreen:
@@ -20,11 +21,11 @@ MDScreen:
                     pos_hint: {"top": 0.9}
                     tab_bar_height: "46dp"
 
-                    # --- PESTAÑA ANALISIS ---
+                    # --- PESTAÑA PROYECTO ---
                     Tab:
-                        id: tab_analisis
-                        name: "analisis"
-                        title: "Análisis"
+                        id: tab_proyecto
+                        name: "proyecto"
+                        title: "Proyecto"
 
                         ScrollView:
                             do_scroll_x: False
@@ -35,7 +36,7 @@ MDScreen:
                                 spacing: "14dp"
 
                                 MDLabel:
-                                    text: "Evaluador Heurístico de Requisitos"
+                                    text: "Proyecto de Requisitos"
                                     font_style: "H6"
                                     bold: True
                                     theme_text_color: "Primary"
@@ -43,7 +44,7 @@ MDScreen:
                                     height: self.texture_size[1]
 
                                 MDLabel:
-                                    text: "Ingrese el enunciado del requisito para verificar su conformidad con la norma ISO/IEC/IEEE 29148:"
+                                    text: "Ingrese su código anónimo y el nombre del proyecto. Sus requisitos y cada versión que reformule quedan guardados para retomarlos en otra sesión."
                                     font_style: "Body1"
                                     theme_text_color: "Secondary"
                                     size_hint_y: None
@@ -52,7 +53,6 @@ MDScreen:
                                 MDSeparator:
                                     height: "1dp"
 
-                                # Tarjeta contenedora del input y botones
                                 MDCard:
                                     orientation: "vertical"
                                     padding: "16dp"
@@ -64,13 +64,18 @@ MDScreen:
                                     md_bg_color: 0.95, 0.97, 1, 1
 
                                     MDTextField:
-                                        id: texto_input
-                                        hint_text: "Escriba acá su requisito..."
-                                        multiline: True
-                                        max_text_length: 300
+                                        id: codigo_input
+                                        hint_text: "Código de estudiante (anónimo, ej. E-017)"
                                         mode: "rectangle"
                                         size_hint_y: None
-                                        height: "120dp"
+                                        height: "70dp"
+
+                                    MDTextField:
+                                        id: proyecto_input
+                                        hint_text: "Nombre del proyecto"
+                                        mode: "rectangle"
+                                        size_hint_y: None
+                                        height: "70dp"
 
                                     MDBoxLayout:
                                         size_hint_y: None
@@ -78,20 +83,13 @@ MDScreen:
                                         spacing: "10dp"
 
                                         MDRaisedButton:
-                                            text: "Analizar"
-                                            icon: "magnify"
-                                            on_release: app.analizar_texto()
+                                            text: "Abrir / Crear"
+                                            on_release: app.abrir_proyecto()
 
                                         MDRoundFlatButton:
-                                            text: "Exportar PDF"
-                                            icon: "file-pdf-box"
-                                            on_release: app.exportar_analisis()
+                                            text: "Exportar CSV"
+                                            on_release: app.exportar_csv()
 
-                                        MDFlatButton:
-                                            text: "Limpiar"
-                                            on_release: texto_input.text = ""; resultado.text = ""
-
-                                # Tarjeta contenedora de resultados
                                 MDCard:
                                     orientation: "vertical"
                                     padding: "16dp"
@@ -103,7 +101,7 @@ MDScreen:
                                     md_bg_color: 1, 1, 1, 1
 
                                     MDLabel:
-                                        text: "Resultados del Análisis"
+                                        text: "Estado del Proyecto"
                                         bold: True
                                         font_style: "Subtitle1"
                                         size_hint_y: None
@@ -113,14 +111,287 @@ MDScreen:
                                         height: "1dp"
 
                                     MDLabel:
+                                        id: estado_proyecto
+                                        text: "[i][color=757575]Ingrese su código y el nombre del proyecto para comenzar. Si deja el nombre vacío, se muestran los proyectos existentes de ese código.[/color][/i]"
+                                        markup: True
+                                        font_style: "Body2"
+                                        size_hint_y: None
+                                        height: self.texture_size[1]
+                                        text_size: self.width, None
+                                        halign: "left"
+
+                    # --- PESTAÑA ANALISIS ---
+                    Tab:
+                        id: tab_analisis
+                        name: "analisis"
+                        title: "Análisis"
+
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            padding: ["16dp", "16dp", "16dp", "16dp"]
+                            spacing: "12dp"
+
+                            MDLabel:
+                                text: "Evaluador Heurístico de Requisitos"
+                                font_style: "H6"
+                                bold: True
+                                theme_text_color: "Primary"
+                                size_hint_y: None
+                                height: self.texture_size[1]
+
+                            MDLabel:
+                                text: "Ingrese el enunciado del requisito para verificar su conformidad con la norma ISO/IEC/IEEE 29148:"
+                                font_style: "Body1"
+                                theme_text_color: "Secondary"
+                                size_hint_y: None
+                                height: self.texture_size[1]
+
+                            MDSeparator:
+                                height: "1dp"
+
+                            # Tarjeta contenedora del input y botones
+                            MDCard:
+                                orientation: "vertical"
+                                padding: "16dp"
+                                spacing: "12dp"
+                                size_hint_y: None
+                                height: self.minimum_height
+                                elevation: 1
+                                radius: [10,]
+                                md_bg_color: 0.95, 0.97, 1, 1
+
+                                MDTextField:
+                                    id: texto_input
+                                    hint_text: "Escriba acá su requisito (ej. RF-01: El sistema deberá validar las credenciales)"
+                                    multiline: True
+                                    max_text_length: 300
+                                    mode: "rectangle"
+                                    size_hint_y: None
+                                    height: "120dp"
+
+                                MDBoxLayout:
+                                    size_hint_y: None
+                                    height: "48dp"
+                                    spacing: "10dp"
+
+                                    MDRaisedButton:
+                                        text: "Analizar"
+                                        icon: "magnify"
+                                        on_release: app.analizar_texto()
+
+                                    MDRoundFlatButton:
+                                        text: "Exportar PDF"
+                                        icon: "file-pdf-box"
+                                        on_release: app.exportar_analisis()
+
+                                    MDFlatButton:
+                                        text: "Limpiar"
+                                        on_release: texto_input.text = ""; resultado.text = ""
+
+                            # Resultados: ocupan el espacio disponible y tienen su propia barra de desplazamiento
+                            MDCard:
+                                orientation: "vertical"
+                                padding: "16dp"
+                                spacing: "8dp"
+                                elevation: 1
+                                radius: [10,]
+                                md_bg_color: 1, 1, 1, 1
+
+                                MDLabel:
+                                    text: "Resultados del Análisis"
+                                    bold: True
+                                    font_style: "Subtitle1"
+                                    size_hint_y: None
+                                    height: self.texture_size[1]
+
+                                MDSeparator:
+                                    height: "1dp"
+
+                                ScrollView:
+                                    do_scroll_x: False
+                                    bar_width: "8dp"
+                                    bar_color: 0.12, 0.47, 0.75, 1
+                                    bar_inactive_color: 0.12, 0.47, 0.75, 0.4
+                                    scroll_type: ["bars", "content"]
+
+                                    MDLabel:
                                         id: resultado
                                         text: "[i][color=757575]Esperando ingreso de requerimiento para iniciar el análisis heurístico...[/color][/i]"
                                         markup: True
                                         font_style: "Body2"
                                         size_hint_y: None
                                         height: self.texture_size[1]
-                                        text_size: self.width - 64, None
+                                        text_size: self.width, None
                                         halign: "left"
+                                        on_width: self.text_size = (self.width, None)
+                                        on_texture_size: self.height = self.texture_size[1]
+
+                    # --- PESTAÑA CONJUNTO ---
+                    Tab:
+                        id: tab_conjunto
+                        name: "conjunto"
+                        title: "Conjunto"
+
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            padding: ["16dp", "16dp", "16dp", "16dp"]
+                            spacing: "12dp"
+
+                            MDLabel:
+                                text: "Análisis del Conjunto de Requisitos"
+                                font_style: "H6"
+                                bold: True
+                                theme_text_color: "Primary"
+                                size_hint_y: None
+                                height: self.texture_size[1]
+
+                            MDLabel:
+                                text: "Verifica la consistencia entre todos los requisitos activos del proyecto: identificadores, duplicados, contradicciones y terminología. Se actualiza al analizar un requisito."
+                                font_style: "Body1"
+                                theme_text_color: "Secondary"
+                                size_hint_y: None
+                                height: self.texture_size[1]
+                                text_size: self.width, None
+
+                            MDBoxLayout:
+                                size_hint_y: None
+                                height: "48dp"
+
+                                MDRaisedButton:
+                                    text: "Actualizar análisis"
+                                    on_release: app.refrescar_conjunto()
+
+                            MDCard:
+                                orientation: "vertical"
+                                padding: "16dp"
+                                spacing: "8dp"
+                                elevation: 1
+                                radius: [10,]
+                                md_bg_color: 1, 1, 1, 1
+
+                                MDLabel:
+                                    text: "Resultados del Conjunto"
+                                    bold: True
+                                    font_style: "Subtitle1"
+                                    size_hint_y: None
+                                    height: self.texture_size[1]
+
+                                MDSeparator:
+                                    height: "1dp"
+
+                                ScrollView:
+                                    do_scroll_x: False
+                                    bar_width: "8dp"
+                                    bar_color: 0.12, 0.47, 0.75, 1
+                                    bar_inactive_color: 0.12, 0.47, 0.75, 0.4
+                                    scroll_type: ["bars", "content"]
+
+                                    MDLabel:
+                                        id: resultado_conjunto
+                                        text: "[i][color=757575]Abrí un proyecto en la pestaña 'Proyecto'.[/color][/i]"
+                                        markup: True
+                                        font_style: "Body2"
+                                        size_hint_y: None
+                                        height: self.texture_size[1]
+                                        text_size: self.width, None
+                                        halign: "left"
+
+                    # --- PESTAÑA DESCARTAR ---
+                    Tab:
+                        id: tab_descartar
+                        name: "descartar"
+                        title: "Descartar"
+
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            padding: "16dp"
+                            spacing: "12dp"
+
+                            MDLabel:
+                                text: "Descartar Requisitos"
+                                font_style: "H6"
+                                bold: True
+                                theme_text_color: "Primary"
+                                size_hint_y: None
+                                height: self.texture_size[1]
+
+                            # La lista ocupa el espacio disponible y tiene su propia barra de desplazamiento
+                            MDCard:
+                                orientation: "vertical"
+                                padding: "16dp"
+                                spacing: "8dp"
+                                elevation: 1
+                                radius: [10,]
+                                md_bg_color: 1, 1, 1, 1
+
+                                MDLabel:
+                                    text: "Requisitos activos del proyecto"
+                                    bold: True
+                                    font_style: "Subtitle1"
+                                    size_hint_y: None
+                                    height: self.texture_size[1]
+
+                                MDSeparator:
+                                    height: "1dp"
+
+                                ScrollView:
+                                    do_scroll_x: False
+                                    bar_width: "8dp"
+                                    bar_color: 0.12, 0.47, 0.75, 1
+                                    bar_inactive_color: 0.12, 0.47, 0.75, 0.4
+                                    scroll_type: ["bars", "content"]
+
+                                    MDLabel:
+                                        id: lista_descartar
+                                        text: "[i][color=757575]Abrí un proyecto en la pestaña 'Proyecto'.[/color][/i]"
+                                        markup: True
+                                        font_style: "Body2"
+                                        size_hint_y: None
+                                        height: self.texture_size[1]
+                                        text_size: self.width, None
+                                        halign: "left"
+
+                            MDCard:
+                                orientation: "vertical"
+                                padding: "16dp"
+                                spacing: "8dp"
+                                size_hint_y: None
+                                height: self.minimum_height
+                                elevation: 1
+                                radius: [10,]
+                                md_bg_color: 1, 0.97, 0.95, 1
+
+                                MDLabel:
+                                    text: "Descartar un requisito"
+                                    bold: True
+                                    font_style: "Subtitle1"
+                                    size_hint_y: None
+                                    height: self.texture_size[1]
+
+                                MDLabel:
+                                    text: "Deja de verse y de analizarse, pero se conserva en los datos de la investigación."
+                                    font_style: "Body2"
+                                    theme_text_color: "Secondary"
+                                    size_hint_y: None
+                                    height: self.texture_size[1]
+                                    text_size: self.width, None
+
+                                MDBoxLayout:
+                                    size_hint_y: None
+                                    height: "70dp"
+                                    spacing: "12dp"
+
+                                    MDTextField:
+                                        id: descartar_input
+                                        hint_text: "Identificador a descartar (ej. RF-05)"
+                                        mode: "rectangle"
+                                        size_hint_y: None
+                                        height: "70dp"
+
+                                    MDRoundFlatButton:
+                                        text: "Descartar"
+                                        pos_hint: {"center_y": .5}
+                                        on_release: app.pedir_descartar()
 
                     # --- PESTAÑA CRITERIOS ---
                     Tab:
@@ -310,101 +581,143 @@ MDScreen:
                                 MDSeparator:
                                     height: "1dp"
 
-                                # Tarjeta 1: Estructura y Fórmula Maestra
-                                MDCard:
-                                    orientation: "vertical"
-                                    padding: "16dp"
-                                    spacing: "8dp"
-                                    size_hint_y: None
-                                    height: self.minimum_height
-                                    elevation: 1
-                                    radius: [10,]
-                                    md_bg_color: 0.90, 0.94, 1, 1
+                                MDGridLayout:
+                                    cols: 2 if self.width > dp(700) else 1
+                                    adaptive_height: True
+                                    spacing: "14dp"
 
-                                    BoxLayout:
-                                        spacing: "10dp"
+                                    # Tarjeta 1: Estructura y Fórmula Maestra
+                                    MDCard:
+                                        orientation: "vertical"
+                                        padding: "16dp"
+                                        spacing: "8dp"
                                         size_hint_y: None
-                                        height: "28dp"
-                                        MDIcon:
-                                            icon: "format-textbox"
-                                            theme_text_color: "Custom"
-                                            text_color: 0.12, 0.47, 0.75, 1
+                                        height: self.minimum_height
+                                        elevation: 1
+                                        radius: [10,]
+                                        md_bg_color: 0.90, 0.94, 1, 1
+
+                                        BoxLayout:
+                                            spacing: "10dp"
+                                            size_hint_y: None
+                                            height: "28dp"
+                                            MDIcon:
+                                                icon: "format-textbox"
+                                                theme_text_color: "Custom"
+                                                text_color: 0.12, 0.47, 0.75, 1
+                                            MDLabel:
+                                                text: "1. Fórmula Maestra del Requisito"
+                                                bold: True
+                                                font_style: "Subtitle1"
+
                                         MDLabel:
-                                            text: "1. Fórmula Maestra del Requisito"
-                                            bold: True
-                                            font_style: "Subtitle1"
+                                            text: "Para que el motor heurístico valide correctamente la oración, esta deberá ajustarse al siguiente patrón formal:\n[b][Condición (opcional)] + [Actor / Sujeto] + [«deberá»] + [Acción / Servicio] + [Objeto][/b]\nEjemplo: 'El sistema deberá validar las credenciales de acceso.'\nIdentificación: anteponer un ID único (RF-01, RNF-02…).\nEjemplo completo: 'RF-01: El sistema deberá validar las credenciales de acceso.'\nTodos los requisitos que analice quedan guardados en su proyecto: el asistente conserva cada versión y verifica que no se repitan ni se contradigan."
+                                            markup: True
+                                            text_size: self.width, None
+                                            font_style: "Body2"
+                                            theme_text_color: "Secondary"
+                                            size_hint_y: None
+                                            height: self.texture_size[1]
 
-                                    MDLabel:
-                                        text: "Para que el motor heurístico valide correctamente la oración, esta deberá ajustarse al siguiente patrón formal:\n[b][Condición (opcional)] + [Actor / Sujeto] + [«deberá»] + [Acción / Servicio] + [Objeto][/b]\nEjemplo: 'El sistema deberá validar las credenciales de acceso.'"
-                                        markup: True
-                                        font_style: "Body2"
-                                        theme_text_color: "Secondary"
+                                    # Tarjeta 2: Modo de Uso del Asistente
+                                    MDCard:
+                                        orientation: "vertical"
+                                        padding: "16dp"
+                                        spacing: "8dp"
                                         size_hint_y: None
-                                        height: self.texture_size[1]
+                                        height: self.minimum_height
+                                        elevation: 1
+                                        radius: [10,]
+                                        md_bg_color: 0.95, 0.97, 1, 1
 
-                                # Tarjeta 2: Modo de Uso del Asistente
-                                MDCard:
-                                    orientation: "vertical"
-                                    padding: "16dp"
-                                    spacing: "8dp"
-                                    size_hint_y: None
-                                    height: self.minimum_height
-                                    elevation: 1
-                                    radius: [10,]
-                                    md_bg_color: 0.95, 0.97, 1, 1
+                                        BoxLayout:
+                                            spacing: "10dp"
+                                            size_hint_y: None
+                                            height: "28dp"
+                                            MDIcon:
+                                                icon: "gesture-tap"
+                                                theme_text_color: "Custom"
+                                                text_color: 0.12, 0.47, 0.75, 1
+                                            MDLabel:
+                                                text: "2. Pasos para la Evaluación"
+                                                bold: True
+                                                font_style: "Subtitle1"
 
-                                    BoxLayout:
-                                        spacing: "10dp"
-                                        size_hint_y: None
-                                        height: "28dp"
-                                        MDIcon:
-                                            icon: "gesture-tap"
-                                            theme_text_color: "Custom"
-                                            text_color: 0.12, 0.47, 0.75, 1
                                         MDLabel:
-                                            text: "2. Pasos para la Evaluación"
-                                            bold: True
-                                            font_style: "Subtitle1"
+                                            text: "1. En la pestaña 'Proyecto', ingrese su código anónimo y el nombre del proyecto.\n2. En 'Análisis', ingrese el enunciado del requisito y presione 'Analizar'.\n3. Revise las observaciones, reformule el requisito (con el mismo identificador) y vuelva a analizarlo.\n4. En 'Conjunto' revise la consistencia entre todos los requisitos del proyecto.\n5. En 'Descartar' elimine los requisitos repetidos o innecesarios."
+                                            markup: True
+                                            text_size: self.width, None
+                                            font_style: "Body2"
+                                            theme_text_color: "Secondary"
+                                            size_hint_y: None
+                                            height: self.texture_size[1]
 
-                                    MDLabel:
-                                        text: "1. Ingrese o pegue el enunciado del requisito en el campo de texto de la pestaña 'Análisis'.\n2. Presione el botón de evaluación para disparar el motor heurístico.\n3. Revise las alertas de sintaxis y aplique las recomendaciones necesarias."
-                                        markup: True
-                                        font_style: "Body2"
-                                        theme_text_color: "Secondary"
+                                    # Tarjeta 3: Checklist Previo
+                                    MDCard:
+                                        orientation: "vertical"
+                                        padding: "16dp"
+                                        spacing: "8dp"
                                         size_hint_y: None
-                                        height: self.texture_size[1]
+                                        height: self.minimum_height
+                                        elevation: 1
+                                        radius: [10,]
+                                        md_bg_color: 0.95, 0.97, 1, 1
 
-                                # Tarjeta 3: Checklist Previo
-                                MDCard:
-                                    orientation: "vertical"
-                                    padding: "16dp"
-                                    spacing: "8dp"
-                                    size_hint_y: None
-                                    height: self.minimum_height
-                                    elevation: 1
-                                    radius: [10,]
-                                    md_bg_color: 0.95, 0.97, 1, 1
+                                        BoxLayout:
+                                            spacing: "10dp"
+                                            size_hint_y: None
+                                            height: "28dp"
+                                            MDIcon:
+                                                icon: "checkbox-marked-outline"
+                                                theme_text_color: "Custom"
+                                                text_color: 0.12, 0.47, 0.75, 1
+                                            MDLabel:
+                                                text: "3. Checklist de Verificación"
+                                                bold: True
+                                                font_style: "Subtitle1"
 
-                                    BoxLayout:
-                                        spacing: "10dp"
-                                        size_hint_y: None
-                                        height: "28dp"
-                                        MDIcon:
-                                            icon: "checkbox-marked-outline"
-                                            theme_text_color: "Custom"
-                                            text_color: 0.12, 0.47, 0.75, 1
                                         MDLabel:
-                                            text: "3. Checklist de Verificación"
-                                            bold: True
-                                            font_style: "Subtitle1"
+                                            text: "Antes de someter el requisito a análisis, verifique que:\n• Exprese una necesidad indispensable para el sistema.\n• Su cumplimiento pueda comprobarse objetivamente.\n• Emplee estrictamente la forma prescriptiva «deberá»."
+                                            markup: True
+                                            text_size: self.width, None
+                                            font_style: "Body2"
+                                            theme_text_color: "Secondary"
+                                            size_hint_y: None
+                                            height: self.texture_size[1]
 
-                                    MDLabel:
-                                        text: "Antes de someter el requisito a análisis, verifique que:\n• Exprese una necesidad indispensable para el sistema.\n• Su cumplimiento pueda comprobarse objetivamente.\n• Emplee estrictamente la forma prescriptiva «deberá»."
-                                        markup: True
-                                        font_style: "Body2"
-                                        theme_text_color: "Secondary"
+                                    # Tarjeta 4: Identificación de requisitos
+                                    MDCard:
+                                        orientation: "vertical"
+                                        padding: "16dp"
+                                        spacing: "8dp"
                                         size_hint_y: None
-                                        height: self.texture_size[1]
+                                        height: self.minimum_height
+                                        elevation: 1
+                                        radius: [10,]
+                                        md_bg_color: 0.95, 0.97, 1, 1
+
+                                        BoxLayout:
+                                            spacing: "10dp"
+                                            size_hint_y: None
+                                            height: "28dp"
+                                            MDIcon:
+                                                icon: "tag-outline"
+                                                theme_text_color: "Custom"
+                                                text_color: 0.12, 0.47, 0.75, 1
+                                            MDLabel:
+                                                text: "4. Cómo identificar un requisito"
+                                                bold: True
+                                                font_style: "Subtitle1"
+
+                                        MDLabel:
+                                            text: "Antepóngale al enunciado un identificador único, seguido de dos puntos:\n[b]RF-01: El sistema deberá validar las credenciales de acceso.[/b]\n[b]RNF-01: El sistema deberá estar operativo el 99,9% del tiempo, medido mensualmente.[/b]\n• RF = requisito funcional. RNF = requisito no funcional.\n• Numere en orden y sin repetir (RF-01, RF-02, RF-03…). Se aceptan RF-01, RF01, RF#1 o RF 1.\n• Si no lo indica, el asistente le asigna el siguiente libre.\n• Para reformular un requisito, presione Limpiar y escríbalo con el mismo identificador: se guarda como un nuevo intento. Si el texto cambió mucho, el asistente le preguntará si es una nueva versión o un requisito distinto.\n• Para eliminar un requisito repetido o innecesario, use la pestaña «Descartar»."
+                                            markup: True
+                                            text_size: self.width, None
+                                            font_style: "Body2"
+                                            theme_text_color: "Secondary"
+                                            size_hint_y: None
+                                            height: self.texture_size[1]
+
         MDNavigationDrawer:
             id: nav_drawer
             radius: (0, 16, 16, 0)
@@ -423,7 +736,7 @@ MDScreen:
                     md_bg_color: 0.90, 0.94, 1, 1
                     radius: [12,]
 
-# Contenedor para la imagen del logo 
+# Contenedor para la imagen del logo (puedes poner tu archivo de imagen aquí)
                     AnchorLayout:
                         anchor_x: "center"
                         anchor_y: "center"
@@ -431,7 +744,7 @@ MDScreen:
                         height: "65dp"
 
                         Image:
-                            source: "Logo-UNNE.png" 
+                            source: "Logo-UNNE.png" # Reemplaza con el nombre de tu archivo de imagen (ej: logo.png)
                             size_hint: None, None
                             size: "150dp", "100dp"
                             allow_stretch: True
@@ -459,14 +772,32 @@ MDScreen:
                 MDSeparator:
                     height: "1dp"
 
-                # Opciones de Navegación
+                # Opciones de Navegación (Con llamadas limpias a los métodos del App)
                 ScrollView:
                     MDList:
+                        OneLineIconListItem:
+                            text: "Proyecto"
+                            on_release: app.navegar("proyecto")
+                            IconLeftWidget:
+                                icon: "folder-outline"
+
                         OneLineIconListItem:
                             text: "Inicio / Análisis"
                             on_release: app.navegar("analisis")
                             IconLeftWidget:
                                 icon: "home-outline"
+
+                        OneLineIconListItem:
+                            text: "Conjunto de requisitos"
+                            on_release: app.navegar("conjunto")
+                            IconLeftWidget:
+                                icon: "table-check"
+
+                        OneLineIconListItem:
+                            text: "Descartar requisitos"
+                            on_release: app.navegar("descartar")
+                            IconLeftWidget:
+                                icon: "delete-outline"
 
                         OneLineIconListItem:
                             text: "Criterios ISO 29148"
