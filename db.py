@@ -1,52 +1,73 @@
+"""
+Persistencia del asistente (SQLite).
 
+Modelo (cada tabla tiene su propio código, con un prefijo que la identifica):
+    estudiante  -> código anónimo                                  id entero (E-017 es el "codigo")
+    proyecto    -> conjunto de requisitos de un estudiante          P01, P02, ...
+    requisito   -> identificador único dentro del proyecto          R01, R02, ... (RF-01 es el "identificador")
+    version     -> cada intento de redacción de un requisito        V01, V02, ...
+    observacion -> lo que el asistente detectó en esa versión       O01, O02, ...
+
+Los códigos se numeran en secuencia dentro de cada tabla (el número sigue el orden de creación).
+Los datos con significado (código de estudiante, identificador RF-01, número de intento)
+se garantizan con restricciones UNIQUE.
+"""
 import csv
 import difflib
 import os
 import re
+import shutil
 import sqlite3
 import unicodedata
 from datetime import datetime
 
 UMBRAL_REVISION = 0.5   # mismo ID y texto parecido => reformulación del mismo requisito
 
-ESQUEMA = """
-CREATE TABLE IF NOT EXISTS estudiante (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    codigo  TEXT NOT NULL UNIQUE COLLATE NOCASE
-);
-CREATE TABLE IF NOT EXISTS proyecto (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    estudiante_id  INTEGER NOT NULL REFERENCES estudiante(id),
-    nombre         TEXT NOT NULL COLLATE NOCASE,
-    creado_en      TEXT NOT NULL,
-    UNIQUE (estudiante_id, nombre)
-);
-CREATE TABLE IF NOT EXISTS requisito (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    proyecto_id    INTEGER NOT NULL REFERENCES proyecto(id),
-    identificador  TEXT NOT NULL COLLATE NOCASE,
-    UNIQUE (proyecto_id, identificador)
-);
-CREATE TABLE IF NOT EXISTS version (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    requisito_id     INTEGER NOT NULL REFERENCES requisito(id),
-    intento          INTEGER NOT NULL,
-    texto            TEXT NOT NULL,
-    fecha            TEXT NOT NULL,
-    n_observaciones  INTEGER NOT NULL,
-    UNIQUE (requisito_id, intento)
-);
-CREATE TABLE IF NOT EXISTS observacion (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    version_id   INTEGER NOT NULL REFERENCES version(id),
-    ambito       TEXT NOT NULL,          -- 'requisito' o 'conjunto'
-    categoria    TEXT,
-    tipo         TEXT,
-    explicacion  TEXT,
-    sugerencia   TEXT,
-    ejemplo      TEXT
-);
-"""
+PREFIJOS = {"proyecto": "P", "requisito": "R", "version": "V", "observacion": "O"}
+
+TABLAS = [
+    """CREATE TABLE IF NOT EXISTS estudiante (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        codigo  TEXT NOT NULL UNIQUE COLLATE NOCASE
+    )""",
+    """CREATE TABLE IF NOT EXISTS proyecto (
+        id             TEXT PRIMARY KEY,
+        estudiante_id  INTEGER NOT NULL REFERENCES estudiante(id),
+        nombre         TEXT NOT NULL COLLATE NOCASE,
+        nombre_clave   TEXT NOT NULL,
+        creado_en      TEXT NOT NULL,
+        UNIQUE (estudiante_id, nombre)
+    )""",
+    """CREATE TABLE IF NOT EXISTS requisito (
+        id             TEXT PRIMARY KEY,
+        proyecto_id    TEXT NOT NULL REFERENCES proyecto(id),
+        identificador  TEXT NOT NULL COLLATE NOCASE,
+        descartado_en  TEXT,
+        UNIQUE (proyecto_id, identificador)
+    )""",
+    """CREATE TABLE IF NOT EXISTS version (
+        id               TEXT PRIMARY KEY,
+        requisito_id     TEXT NOT NULL REFERENCES requisito(id),
+        intento          INTEGER NOT NULL,
+        texto            TEXT NOT NULL,
+        fecha            TEXT NOT NULL,
+        n_observaciones  INTEGER NOT NULL,
+        UNIQUE (requisito_id, intento)
+    )""",
+    """CREATE TABLE IF NOT EXISTS observacion (
+        id           TEXT PRIMARY KEY,
+        version_id   TEXT NOT NULL REFERENCES version(id),
+        ambito       TEXT NOT NULL,          -- 'requisito' o 'conjunto'
+        categoria    TEXT,
+        tipo         TEXT,
+        explicacion  TEXT,
+        sugerencia   TEXT,
+        ejemplo      TEXT
+    )""",
+]
+# El número del código (P07 -> 7) da el orden de creación; se usa para ordenar.
+def _num(col):
+    return f"CAST(SUBSTR({col}, 2) AS INTEGER)"
 
 
 # ---------------------------------------------------------------------------
@@ -59,6 +80,11 @@ def _norm(s):
 
 def _similitud(a, b):
     return difflib.SequenceMatcher(None, _norm(a), _norm(b)).ratio()
+
+
+def _clave(nombre):
+    """Clave de comparación de nombres: sin mayúsculas, tildes ni espacios repetidos."""
+    return " ".join(_norm(nombre).split())
 
 
 def _igual(a, b):
@@ -91,8 +117,109 @@ class BaseDatos:
         self.con = sqlite3.connect(ruta)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
-        self.con.executescript(ESQUEMA)
+        for sentencia in TABLAS:
+            self.con.execute(sentencia)
+        self._migrar()
         self.con.commit()
+        self._migrar_a_codigos()
+        self._crear_indices()
+        self.con.commit()
+
+    # ---- migraciones ------------------------------------------------------
+    def _migrar(self):
+        """Agrega columnas a bases creadas con versiones anteriores del programa."""
+        columnas = {f["name"] for f in self.con.execute("PRAGMA table_info(proyecto)")}
+        if "nombre_clave" not in columnas:
+            self.con.execute("ALTER TABLE proyecto ADD COLUMN nombre_clave TEXT")
+        columnas_req = {f["name"] for f in self.con.execute("PRAGMA table_info(requisito)")}
+        if "descartado_en" not in columnas_req:     # baja lógica de requisitos
+            self.con.execute("ALTER TABLE requisito ADD COLUMN descartado_en TEXT")
+        for f in self.con.execute("SELECT id, nombre FROM proyecto "
+                                  "WHERE nombre_clave IS NULL OR nombre_clave = ''").fetchall():
+            self.con.execute("UPDATE proyecto SET nombre_clave = ? WHERE id = ?",
+                             (_clave(f["nombre"]), f["id"]))
+
+    def _requiere_codigos(self):
+        """True si alguna tabla todavía usa ids numéricos (versión 1) o UUID (prueba intermedia)."""
+        for tabla, pref in PREFIJOS.items():
+            tipo = {f["name"]: (f["type"] or "").upper() for f in self.con.execute(f"PRAGMA table_info({tabla})")}
+            if tipo.get("id") == "INTEGER":
+                return True
+            if self.con.execute(f"SELECT 1 FROM {tabla} WHERE id NOT GLOB ? LIMIT 1", (f"{pref}[0-9]*",)).fetchone():
+                return True
+        return False
+
+    def _migrar_a_codigos(self):
+        """Convierte los ids numéricos (o UUID) a códigos P01, R01, V01, O01.
+        Conserva todos los datos, el orden de creación y las relaciones, y deja una copia del archivo."""
+        if not self._requiere_codigos():
+            return
+        respaldo = self.ruta + ".respaldo_antes_de_codigos"
+        if not os.path.exists(respaldo):
+            shutil.copy2(self.ruta, respaldo)
+
+        def leer(tabla):                                 # rowid = orden de inserción en ambos formatos
+            return [dict(f) for f in self.con.execute(f"SELECT * FROM {tabla} ORDER BY rowid").fetchall()]
+        datos = {t: leer(t) for t in PREFIJOS}
+        nuevo = {t: {fila["id"]: f"{PREFIJOS[t]}{i:02d}" for i, fila in enumerate(datos[t], 1)} for t in PREFIJOS}
+
+        self.con.execute("PRAGMA foreign_keys = OFF")
+        try:
+            self.con.execute("BEGIN")
+            for tabla in ("observacion", "version", "requisito", "proyecto"):
+                self.con.execute(f"DROP TABLE {tabla}")
+            for sentencia in TABLAS[1:]:                 # estudiante se conserva tal cual
+                self.con.execute(sentencia)
+            for p in datos["proyecto"]:
+                self.con.execute(
+                    "INSERT INTO proyecto (id, estudiante_id, nombre, nombre_clave, creado_en) VALUES (?, ?, ?, ?, ?)",
+                    (nuevo["proyecto"][p["id"]], p["estudiante_id"], p["nombre"],
+                     p.get("nombre_clave") or _clave(p["nombre"]), p["creado_en"]))
+            for r in datos["requisito"]:
+                if r["proyecto_id"] in nuevo["proyecto"]:
+                    self.con.execute(
+                        "INSERT INTO requisito (id, proyecto_id, identificador, descartado_en) VALUES (?, ?, ?, ?)",
+                        (nuevo["requisito"][r["id"]], nuevo["proyecto"][r["proyecto_id"]],
+                         r["identificador"], r.get("descartado_en")))
+            for v in datos["version"]:
+                if v["requisito_id"] in nuevo["requisito"]:
+                    self.con.execute(
+                        "INSERT INTO version (id, requisito_id, intento, texto, fecha, n_observaciones) VALUES (?, ?, ?, ?, ?, ?)",
+                        (nuevo["version"][v["id"]], nuevo["requisito"][v["requisito_id"]], v["intento"],
+                         v["texto"], v["fecha"], v["n_observaciones"]))
+            for o in datos["observacion"]:
+                if o["version_id"] in nuevo["version"]:
+                    self.con.execute(
+                        "INSERT INTO observacion (id, version_id, ambito, categoria, tipo, explicacion, sugerencia, ejemplo) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (nuevo["observacion"][o["id"]], nuevo["version"][o["version_id"]], o["ambito"], o["categoria"],
+                         o["tipo"], o["explicacion"], o["sugerencia"], o["ejemplo"]))
+            self.con.commit()
+        except Exception:
+            self.con.rollback()
+            raise
+        finally:
+            self.con.execute("PRAGMA foreign_keys = ON")
+
+    def _crear_indices(self):
+        for sql in ("CREATE INDEX IF NOT EXISTS ix_proyecto_estudiante ON proyecto (estudiante_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_requisito_proyecto ON requisito (proyecto_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_version_requisito ON version (requisito_id)",
+                    "CREATE INDEX IF NOT EXISTS ix_observacion_version ON observacion (version_id)"):
+            self.con.execute(sql)
+        try:   # puede fallar si una base vieja ya tenía proyectos repetidos
+            self.con.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_proyecto_clave "
+                             "ON proyecto (estudiante_id, nombre_clave)")
+        except sqlite3.IntegrityError:
+            pass
+
+    # ---- generación de códigos --------------------------------------------
+    def _ultimo_numero(self, tabla):
+        fila = self.con.execute(f"SELECT MAX({_num('id')}) FROM {tabla}").fetchone()
+        return fila[0] or 0
+
+    def _nuevo_codigo(self, tabla):
+        return f"{PREFIJOS[tabla]}{self._ultimo_numero(tabla) + 1:02d}"
 
     def cerrar(self):
         self.con.close()
@@ -108,45 +235,66 @@ class BaseDatos:
 
     def proyectos_de(self, estudiante_id):
         filas = self.con.execute(
-            "SELECT nombre FROM proyecto WHERE estudiante_id = ? ORDER BY id", (estudiante_id,)).fetchall()
-        return [f["nombre"] for f in filas]
+            f"SELECT nombre, nombre_clave FROM proyecto WHERE estudiante_id = ? ORDER BY {_num('id')}",
+            (estudiante_id,)).fetchall()
+        vistos, nombres = set(), []
+        for f in filas:
+            if f["nombre_clave"] not in vistos:
+                vistos.add(f["nombre_clave"])
+                nombres.append(f["nombre"])
+        return nombres
 
     def abrir_proyecto(self, estudiante_id, nombre):
         """Devuelve (proyecto_id, nombre_guardado, creado)."""
+        nombre = " ".join(nombre.split())
+        clave = _clave(nombre)
         fila = self.con.execute(
-            "SELECT id, nombre FROM proyecto WHERE estudiante_id = ? AND nombre = ?",
-            (estudiante_id, nombre)).fetchone()
+            "SELECT id, nombre FROM proyecto WHERE estudiante_id = ? AND nombre_clave = ? "
+            f"ORDER BY {_num('id')} LIMIT 1", (estudiante_id, clave)).fetchone()
         if fila:
             return fila["id"], fila["nombre"], False
-        cur = self.con.execute(
-            "INSERT INTO proyecto (estudiante_id, nombre, creado_en) VALUES (?, ?, ?)",
-            (estudiante_id, nombre, datetime.now().isoformat(timespec="seconds")))
+        pid = self._nuevo_codigo("proyecto")
+        self.con.execute(
+            "INSERT INTO proyecto (id, estudiante_id, nombre, nombre_clave, creado_en) VALUES (?, ?, ?, ?, ?)",
+            (pid, estudiante_id, nombre, clave, datetime.now().isoformat(timespec="seconds")))
         self.con.commit()
-        return cur.lastrowid, nombre, True
+        return pid, nombre, True
 
     # ---- requisitos -------------------------------------------------------
-    def _consulta_requisitos(self, proyecto_id, identificador=None):
+    def _consulta_requisitos(self, proyecto_id, identificador=None, incluir_descartados=False):
         sql = """
-            SELECT r.id AS req_id, r.identificador AS id,
+            SELECT r.id AS req_id, r.identificador AS id, r.descartado_en,
                    v.id AS version_id, v.texto, v.intento, v.n_observaciones
             FROM requisito r JOIN version v ON v.requisito_id = r.id
             WHERE r.proyecto_id = ?
               AND v.intento = (SELECT MAX(intento) FROM version WHERE requisito_id = r.id)
         """
         params = [proyecto_id]
+        if not incluir_descartados:
+            sql += " AND r.descartado_en IS NULL"
         if identificador is not None:
             sql += " AND r.identificador = ?"
             params.append(identificador)
-        sql += " ORDER BY r.id"
+        sql += f" ORDER BY {_num('r.id')}"
         return [dict(f) for f in self.con.execute(sql, params).fetchall()]
 
     def requisitos(self, proyecto_id):
-        """Última versión de cada requisito. Claves: id, texto, intento, n_observaciones."""
+        """Última versión de cada requisito ACTIVO. Claves: id, texto, intento, n_observaciones."""
         return self._consulta_requisitos(proyecto_id)
 
-    def buscar_requisito(self, proyecto_id, identificador):
-        filas = self._consulta_requisitos(proyecto_id, identificador)
+    def buscar_requisito(self, proyecto_id, identificador, incluir_descartados=False):
+        filas = self._consulta_requisitos(proyecto_id, identificador, incluir_descartados)
         return filas[0] if filas else None
+
+    def descartar_requisito(self, proyecto_id, identificador):
+        """Baja lógica: el requisito deja de verse y de analizarse, pero se conserva
+        con todas sus versiones. Devuelve True si había un requisito activo."""
+        cur = self.con.execute(
+            "UPDATE requisito SET descartado_en = ? "
+            "WHERE proyecto_id = ? AND identificador = ? AND descartado_en IS NULL",
+            (datetime.now().isoformat(timespec="seconds"), proyecto_id, identificador))
+        self.con.commit()
+        return cur.rowcount > 0
 
     def siguiente_id(self, proyecto_id, prefijo="RF"):
         mayor = 0
@@ -164,11 +312,14 @@ class BaseDatos:
           'version'   : nueva versión de un requisito existente
           'asignado'  : no traía ID; se le asignó el siguiente libre
           'conflicto' : el ID ya pertenece a OTRO requisito (texto muy distinto)
+          'descartado': el ID pertenece a un requisito descartado (no se reutiliza)
         """
         if id_escrito:
-            existente = self.buscar_requisito(proyecto_id, id_escrito)
+            existente = self.buscar_requisito(proyecto_id, id_escrito, incluir_descartados=True)
             if existente is None:
                 return id_escrito, "nuevo", None
+            if existente["descartado_en"]:
+                return existente["id"], "descartado", existente
             if _similitud(existente["texto"], texto) >= UMBRAL_REVISION:
                 return existente["id"], "version", None
             return existente["id"], "conflicto", existente
@@ -185,10 +336,10 @@ class BaseDatos:
             "SELECT id FROM requisito WHERE proyecto_id = ? AND identificador = ?",
             (proyecto_id, identificador)).fetchone()
         if fila is None:
-            cur = self.con.execute(
-                "INSERT INTO requisito (proyecto_id, identificador) VALUES (?, ?)",
-                (proyecto_id, identificador))
-            req_id = cur.lastrowid
+            req_id = self._nuevo_codigo("requisito")
+            self.con.execute(
+                "INSERT INTO requisito (id, proyecto_id, identificador) VALUES (?, ?, ?)",
+                (req_id, proyecto_id, identificador))
         else:
             req_id = fila["id"]
 
@@ -200,21 +351,22 @@ class BaseDatos:
             return {"version_id": ultima["id"], "intento": ultima["intento"], "nueva": False}
 
         intento = (ultima["intento"] if ultima else 0) + 1
-        cur = self.con.execute(
-            "INSERT INTO version (requisito_id, intento, texto, fecha, n_observaciones) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (req_id, intento, texto, datetime.now().isoformat(timespec="seconds"), len(observaciones)))
-        version_id = cur.lastrowid
+        version_id = self._nuevo_codigo("version")
+        self.con.execute(
+            "INSERT INTO version (id, requisito_id, intento, texto, fecha, n_observaciones) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (version_id, req_id, intento, texto, datetime.now().isoformat(timespec="seconds"), len(observaciones)))
         self._insertar_observaciones(version_id, "requisito", observaciones)
         self.con.commit()
         return {"version_id": version_id, "intento": intento, "nueva": True}
 
     def _insertar_observaciones(self, version_id, ambito, observaciones):
+        inicio = self._ultimo_numero("observacion")
         self.con.executemany(
-            "INSERT INTO observacion (version_id, ambito, categoria, tipo, explicacion, sugerencia, ejemplo) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [(version_id, ambito, o["categoria"], o["tipo"], o["explicacion"],
-              o["sugerencia"], o.get("ejemplo")) for o in observaciones])
+            "INSERT INTO observacion (id, version_id, ambito, categoria, tipo, explicacion, sugerencia, ejemplo) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(f"{PREFIJOS['observacion']}{inicio + i:02d}", version_id, ambito, o["categoria"], o["tipo"],
+              o["explicacion"], o["sugerencia"], o.get("ejemplo")) for i, o in enumerate(observaciones, 1)])
 
     def guardar_observaciones(self, version_id, ambito, observaciones):
         self._insertar_observaciones(version_id, ambito, observaciones)
@@ -229,7 +381,7 @@ class BaseDatos:
                 (r["req_id"],)).fetchall()
             obs = self.con.execute(
                 "SELECT categoria, tipo, explicacion, sugerencia, ejemplo FROM observacion "
-                "WHERE version_id = ? AND ambito = 'requisito' ORDER BY id",
+                f"WHERE version_id = ? AND ambito = 'requisito' ORDER BY {_num('id')}",
                 (r["version_id"],)).fetchall()
             r["evolucion"] = [v["n_observaciones"] for v in vers]
             r["observaciones"] = [dict(o) for o in obs]
@@ -237,8 +389,11 @@ class BaseDatos:
         return res
 
     # ---- exportación para investigación ----------------------------------
-    def exportar_csv(self, carpeta, prefijo):
-        """Exporta toda la base a dos CSV (versiones y observaciones). Devuelve las rutas."""
+    def exportar_csv(self, carpeta, prefijo=None):
+        """Exporta toda la base a dos CSV (versiones y observaciones). Devuelve las rutas.
+        Si no se indica prefijo, se usa 'datos_AAAAMMDD_HHMMSS'."""
+        if not prefijo:
+            prefijo = datetime.now().strftime("datos_%Y%m%d_%H%M%S")
         base = """
             FROM version v
             JOIN requisito r ON r.id = v.requisito_id
@@ -246,7 +401,7 @@ class BaseDatos:
             JOIN estudiante e ON e.id = p.estudiante_id
         """
         versiones = self.con.execute(f"""
-            SELECT e.codigo AS estudiante, p.nombre AS proyecto, r.identificador,
+            SELECT e.codigo AS estudiante, p.nombre AS proyecto, r.identificador, r.descartado_en,
                    v.intento, v.fecha, v.texto, v.n_observaciones,
                    (SELECT group_concat(o.tipo, ' | ') FROM observacion o
                     WHERE o.version_id = v.id AND o.ambito = 'requisito') AS reglas_incumplidas
@@ -256,7 +411,7 @@ class BaseDatos:
             SELECT e.codigo AS estudiante, p.nombre AS proyecto, r.identificador, v.intento,
                    o.ambito, o.categoria, o.tipo, o.explicacion
             {base} JOIN observacion o ON o.version_id = v.id
-            ORDER BY e.codigo, p.nombre, r.identificador, v.intento, o.id
+            ORDER BY e.codigo, p.nombre, r.identificador, v.intento, (o.ambito = 'conjunto'), {_num('o.id')}
         """).fetchall()
 
         ruta_v = os.path.join(carpeta, f"{prefijo}_versiones.csv")

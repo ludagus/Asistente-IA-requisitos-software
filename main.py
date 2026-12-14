@@ -3,6 +3,14 @@ import sys
 import os
 import re
 
+# --- Ejecutable (PyInstaller) sin consola: no hay stdout/stderr y Kivy los necesita ---
+if getattr(sys, "frozen", False) and (sys.stdout is None or sys.stderr is None):
+    os.environ.setdefault("KIVY_NO_CONSOLELOG", "1")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
+
 from kivy.factory import Factory
 from kivymd.uix.tab import MDTabsBase
 try:
@@ -14,10 +22,12 @@ from kivy.lang import Builder
 from kivymd.app import MDApp
 from kivymd.uix.dialog import MDDialog
 from kivymd.uix.button import MDFlatButton
+from kivymd.uix.menu import MDDropdownMenu
+from kivy.metrics import dp
 from fpdf import FPDF
 from kivy.core.window import Window
 
-Window.size = (1920, 1080)
+Window.size = (950, 650)
 
 from kivy.utils import escape_markup
 
@@ -26,6 +36,10 @@ from motor_nlp import (analizar_requisito, analizar_conjunto, extraer_metadatos,
 from db import BaseDatos, para_pdf
 
 
+# El motor de análisis (spaCy + reglas heurísticas) vive en motor_nlp.py
+
+
+# APLICACIÓN PRINCIPAL KIVYMD
 class AsistenteApp(MDApp):
 
 
@@ -41,8 +55,9 @@ class AsistenteApp(MDApp):
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.db = None                
-        self.proyecto_actual = None   
+        self.db = None                # BaseDatos (se abre en build)
+        self.menu_proyectos = None    # menú desplegable con los proyectos del estudiante
+        self.proyecto_actual = None   # {'id', 'nombre', 'codigo'}
         self.dialogo = None
 
     def build(self):
@@ -59,6 +74,48 @@ class AsistenteApp(MDApp):
         with open(ruta_kv, "r", encoding="utf-8") as f:
             return Builder.load_string(f.read())
 
+    # ------------------------------------------------------------------
+    # PROYECTO
+    # ------------------------------------------------------------------
+    def mostrar_proyectos(self, *args):
+        """Muestra un menú con los proyectos que el estudiante ya registró, para elegir uno."""
+        codigo = self.root.ids.codigo_input.text.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9_\-]{2,20}", codigo):
+            self.mostrar_mensaje(
+                "Código no válido",
+                "Ingresá un código anónimo de 2 a 20 caracteres (letras, números o guion), "
+                "por ejemplo E-017. No uses tu nombre.")
+            return
+        est_id = self.db.obtener_o_crear_estudiante(codigo)
+        nombres = self.db.proyectos_de(est_id)
+        if not nombres:
+            self.root.ids.estado_proyecto.text = (
+                f"[i]{escape_markup(codigo)} todavía no tiene proyectos. "
+                "Escribí un nombre para crear el primero y presioná 'Abrir / Crear'.[/i]")
+            self.root.ids.proyecto_input.focus = True
+            return
+        self._cerrar_menu_proyectos()
+        items = [{"viewclass": "OneLineListItem", "text": n,
+                  "on_release": lambda x=n: self._elegir_proyecto(x)} for n in nombres]
+        self.menu_proyectos = MDDropdownMenu(
+            caller=self.root.ids.proyecto_input, items=items, width_mult=6, max_height=dp(240))
+        self.menu_proyectos.open()
+        self.root.ids.estado_proyecto.text = (
+            f"[i]Elegí uno de los proyectos de {escape_markup(codigo)}, o escribí un nombre nuevo "
+            "para crear otro.[/i]")
+
+    def _cerrar_menu_proyectos(self):
+        if self.menu_proyectos:
+            try:
+                self.menu_proyectos.dismiss()
+            except Exception:
+                pass
+            self.menu_proyectos = None
+
+    def _elegir_proyecto(self, nombre):
+        self._cerrar_menu_proyectos()
+        self.root.ids.proyecto_input.text = nombre
+        self.abrir_proyecto()
 
     def abrir_proyecto(self):
         codigo = self.root.ids.codigo_input.text.strip().upper()
@@ -73,16 +130,7 @@ class AsistenteApp(MDApp):
 
         est_id = self.db.obtener_o_crear_estudiante(codigo)
         if not nombre:
-            existentes = self.db.proyectos_de(est_id)
-            if existentes:
-                lista = "\n".join(f"• {escape_markup(n)}" for n in existentes)
-                self.root.ids.estado_proyecto.text = (
-                    f"[b]Proyectos de {escape_markup(codigo)}:[/b]\n{lista}\n\n"
-                    "[i]Escribí el nombre de uno para abrirlo, o uno nuevo para crearlo.[/i]")
-            else:
-                self.root.ids.estado_proyecto.text = (
-                    f"[i]{escape_markup(codigo)} todavía no tiene proyectos. "
-                    "Escribí un nombre para crear el primero.[/i]")
+            self.mostrar_proyectos()
             return
 
         pid, nombre_guardado, creado = self.db.abrir_proyecto(est_id, nombre)
@@ -184,9 +232,9 @@ class AsistenteApp(MDApp):
         else:
             self.root.ids.lista_descartar.text = "[i]El proyecto no tiene requisitos activos.[/i]"
 
-
-    # ANÁLISIS # ------------------------------------------------------------------
-    
+    # ------------------------------------------------------------------
+    # ANÁLISIS
+    # ------------------------------------------------------------------
     def _formatear_obs(self, observaciones):
         pantalla, cat_actual = "", ""
         for obs in observaciones:
@@ -285,7 +333,7 @@ class AsistenteApp(MDApp):
                          "(Estructura, Características de Calidad y Criterios Lingüísticos de la "
                          "ISO/IEC/IEEE 29148).[/size]\n\n")
 
-        # Consistencia: acá solo lo que involucra a este requisito; el análisis
+        # Consistencia: aquí solo lo que involucra a este requisito; el análisis
         # completo del proyecto está en la pestaña "Conjunto".
         conjunto_total = None
         if guardado:
@@ -320,6 +368,7 @@ class AsistenteApp(MDApp):
         """Cambia de pestaña utilizando los IDs directos de la interfaz y cierra el menú lateral."""
         tabs_widget = self.root.ids.tabs
         
+        # 
         if nombre_pestaña == "analisis":
             titulo = "Análisis"
         elif nombre_pestaña == "criterios":
@@ -335,7 +384,7 @@ class AsistenteApp(MDApp):
         else:
             return
         
-
+        # Recorremos las pestañas por su texto de etiqueta y cambiamos
         for item in tabs_widget.get_tab_list():
             if item.text == titulo:
                 tabs_widget.switch_tab(item)
