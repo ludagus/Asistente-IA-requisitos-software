@@ -1,17 +1,3 @@
-"""
-Persistencia del asistente (SQLite).
-
-Modelo (cada tabla tiene su propio código, con un prefijo que la identifica):
-    estudiante  -> código anónimo                                  id entero (E-017 es el "codigo")
-    proyecto    -> conjunto de requisitos de un estudiante          P01, P02, ...
-    requisito   -> identificador único dentro del proyecto          R01, R02, ... (RF-01 es el "identificador")
-    version     -> cada intento de redacción de un requisito        V01, V02, ...
-    observacion -> lo que el asistente detectó en esa versión       O01, O02, ...
-
-Los códigos se numeran en secuencia dentro de cada tabla (el número sigue el orden de creación).
-Los datos con significado (código de estudiante, identificador RF-01, número de intento)
-se garantizan con restricciones UNIQUE.
-"""
 import csv
 import difflib
 import os
@@ -385,7 +371,27 @@ class BaseDatos:
                 (r["version_id"],)).fetchall()
             r["evolucion"] = [v["n_observaciones"] for v in vers]
             r["observaciones"] = [dict(o) for o in obs]
+            r["versiones"] = self.versiones_de(r["req_id"])
             res.append(r)
+        return res
+
+    def versiones_de(self, requisito_id):
+        """Todos los intentos de un requisito, con las observaciones que recibió cada uno.
+        'observaciones' son las del propio requisito y 'consistencia' las del conjunto."""
+        campos = "categoria, tipo, explicacion, sugerencia, ejemplo"
+        res = []
+        for v in self.con.execute(
+                "SELECT id, intento, texto, fecha, n_observaciones FROM version "
+                "WHERE requisito_id = ? ORDER BY intento", (requisito_id,)).fetchall():
+            def observaciones(ambito, version_id=v["id"]):
+                filas = self.con.execute(
+                    f"SELECT {campos} FROM observacion WHERE version_id = ? AND ambito = ? "
+                    f"ORDER BY {_num('id')}", (version_id, ambito)).fetchall()
+                return [dict(o) for o in filas]
+            res.append({"intento": v["intento"], "fecha": v["fecha"], "texto": v["texto"],
+                        "n_observaciones": v["n_observaciones"],
+                        "observaciones": observaciones("requisito"),
+                        "consistencia": observaciones("conjunto")})
         return res
 
     # ---- exportación para investigación ----------------------------------

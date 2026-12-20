@@ -219,8 +219,15 @@ def _objetos_genericos(doc):
         if any(c.dep_ in ("amod", "acl", "appos") for c in t.children):
             continue                                   # tiene adjetivo, oración o aposición
         sig = toks[i + 1] if i + 1 < len(toks) else None
-        if sig is not None and (_forma(sig) in ESPECIFICADORES or sig.pos_ in ("ADJ", "VERB")):
-            continue                                   # "archivo de pagos", "archivo cifrado"
+        if sig is not None:
+            # En "datos de contacto", el complemento no siempre precisa
+            # qué información debe almacenarse.
+            complemento_no_precisa_datos = (
+                _lema(t) == "dato" and _forma(sig) in ("de", "del")
+            )
+            if (sig.pos_ in ("ADJ", "VERB") or
+                    (_forma(sig) in ESPECIFICADORES and not complemento_no_precisa_datos)):
+                continue
         hallados.append(t.text)
     return hallados
 
@@ -413,6 +420,24 @@ def _analizar_enunciado(texto):
             "Mejor: «El sistema deberá obtener los datos»."
         ))
 
+    # Acciones coordinadas expresadas como sustantivos: "realizar almacenamiento de X y registro de Y"
+    if hallazgos_soporte:
+        nominales = [t for t in doc if _lema(t) in sustantivos_accion]
+        coordinadas = []
+        for a, b in zip(nominales, nominales[1:]):
+            entre = doc[a.i + 1:b.i]                   # lo que hay entre las dos acciones
+            if any(_forma(x) in ("y", "e") for x in entre) and not any(x.pos_ == "VERB" for x in entre):
+                coordinadas.append(f"{a.text} y {b.text}")
+        if coordinadas:
+            res.append(_obs(
+                CAT_CALIDAD, "Característica 'Singular' (Requisito compuesto: acciones coordinadas)",
+                f"El enunciado junta dos acciones expresadas como sustantivos: [b]{', '.join(coordinadas)}[/b]. "
+                "Cada una es una capacidad distinta que se prueba por separado.",
+                "Dividir en requisitos atómicos, uno por acción, usando el verbo directo en cada uno.",
+                "Mal: «El sistema deberá realizar almacenamiento de datos de contacto y registro de compras» -> "
+                "Mejor: (1) «El sistema deberá almacenar los datos de contacto del cliente» y "
+                "(2) «El sistema deberá registrar las compras del cliente»."))
+
     # Enumeración de reportes o resultados distintos (solo si lo enumerado son salidas, no atributos de un dato)
     if (texto_norm.count(",") >= 1 and re.search(r",.*?\s+y\s+", texto_norm)
             and any(_forma(t) in REPORTE_SUSTANTIVOS or _lema(t) in REPORTE_SUSTANTIVOS for t in doc)):
@@ -490,13 +515,56 @@ def _analizar_enunciado(texto):
             infinitivos_principales.append(t)
             
     todos_infinitivos = sorted(list({t.text.lower() for t in infinitivos_principales}))
+
+    # Detectar nominalizaciones de acción coordinadas con el objeto principal.
+    sustantivos_accion_atomicidad = {
+        "almacenamiento", "registro", "calculo", "procesamiento",
+        "gestion", "actualizacion", "obtencion", "generacion", "emision"
+    }
+    nominalizaciones_coordinadas = []
+    for t in doc:
+        if t.pos_ != "NOUN" or _lema(t) not in sustantivos_accion_atomicidad:
+            continue
+
+       
+        coordinado_por_dependencia = (
+            t.dep_ == "conj"
+            and t.head.pos_ in ("NOUN", "PROPN")
+            and t.head.dep_ in ("obj", "dobj", "obj:patient")
+            and t.head.head.pos_ in ("VERB", "AUX")
+        )
+
+        coordinado_por_patron = False
+        if t.i >= 2:
+            nexo = _forma(doc[t.i - 1])
+            objeto_previo = doc[t.i - 2]
+            coordinado_por_patron = (
+                nexo in ("y", "e")
+                and objeto_previo.pos_ in ("NOUN", "PROPN")
+                and objeto_previo.dep_ not in ("nsubj", "nsubj:pass")
+                and any(v.i < objeto_previo.i and v.pos_ in ("VERB", "AUX")
+                        and "Inf" in v.morph.get("VerbForm")
+                        for v in doc)
+            )
+
+        if coordinado_por_dependencia or coordinado_por_patron:
+            nominalizaciones_coordinadas.append(
+                f"{doc[t.i - 2].text} / {t.text}" if coordinado_por_patron
+                else f"{t.head.text} / {t.text}"
+            )
     
-    if len(todos_infinitivos) > 1 or verbos_conj or hay_conector:
+    if (len(todos_infinitivos) > 1 or verbos_conj or hay_conector
+            or nominalizaciones_coordinadas):
         if len(todos_infinitivos) > 1 and not verbos_conj:
             detalle = f"Se detectan múltiples acciones principales en un mismo enunciado: [b]{', '.join(todos_infinitivos)}[/b]."
         elif verbos_conj:
             pares = ", ".join(f"{v.head.text} / {v.text}" for v in verbos_conj)
             detalle = f"Se coordinan acciones distintas: [b]{pares}[/b]."
+        elif nominalizaciones_coordinadas:
+            detalle = (
+                "Se detectan sustantivos de acción coordinados con el objeto "
+                f"principal: [b]{', '.join(nominalizaciones_coordinadas)}[/b]."
+            )
         else:
             detalle = "Se encadenan varias acciones mediante conectores."
             

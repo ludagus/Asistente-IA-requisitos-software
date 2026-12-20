@@ -3,7 +3,7 @@ import sys
 import os
 import re
 
-# --- Ejecutable (PyInstaller) sin consola: no hay stdout/stderr y Kivy los necesita ---
+
 if getattr(sys, "frozen", False) and (sys.stdout is None or sys.stderr is None):
     os.environ.setdefault("KIVY_NO_CONSOLELOG", "1")
     if sys.stdout is None:
@@ -463,21 +463,34 @@ class AsistenteApp(MDApp):
         parrafo(f"Estudiante: {p['codigo']}    Proyecto: {p['nombre']}", "B", 11)
         parrafo(f"Norma de referencia: ISO/IEC/IEEE 29148")
 
+        # False: los intentos anteriores muestran solo qué se observó; el último, el detalle completo.
+        # True: todos los intentos muestran también la sugerencia y el ejemplo.
+        detalle_completo = False
+
         for r in detalle:
             pdf.ln(3)
             parrafo(f"{r['id']}  |  Intentos: {r['intento']}", "B", 11)
-            parrafo(f"Texto actual: {r['texto']}")
             if len(r["evolucion"]) > 1:
                 parrafo("Observaciones por intento: " + " -> ".join(str(x) for x in r["evolucion"]))
-            if r["observaciones"]:
-                parrafo("Observaciones pendientes:", "B")
-                for o in r["observaciones"]:
+            for v in r["versiones"]:
+                es_ultimo = v["intento"] == r["versiones"][-1]["intento"]
+                n = v["n_observaciones"]
+                estado = "sin observaciones" if n == 0 else f"{n} observación" if n == 1 else f"{n} observaciones"
+                parrafo(f"Intento {v['intento']} - {estado}" + (" - versión actual" if es_ultimo else ""),
+                        "B", 10)
+                parrafo(f"Texto: {v['texto']}")
+                for o in v["observaciones"]:
                     parrafo(f"- [{o['categoria']}] {o['tipo']}: {o['explicacion']}")
-                    parrafo(f"   Sugerencia: {o['sugerencia']}", "I")
-                    if o["ejemplo"]:
-                        parrafo(f"   Ejemplo: {o['ejemplo']}", "I")
-            else:
-                parrafo("Sin observaciones con las reglas actuales.")
+                    if es_ultimo or detalle_completo:
+                        parrafo(f"   Sugerencia: {o['sugerencia']}", "I")
+                        if o["ejemplo"]:
+                            parrafo(f"   Ejemplo: {o['ejemplo']}", "I")
+                if not v["observaciones"]:
+                    parrafo("Sin observaciones con las reglas actuales.")
+                if v["consistencia"]:
+                    parrafo("Consistencia con otros requisitos:", "I")
+                    for o in v["consistencia"]:
+                        parrafo(f"- {o['tipo']}: {o['explicacion']}")
 
         try:
             conjunto = analizar_conjunto(self.db.requisitos(p["id"]))
